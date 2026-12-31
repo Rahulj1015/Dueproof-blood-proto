@@ -39,6 +39,11 @@ connection.
 The core engine and Blood tests are in
 [`dueproof_core/main.blood`](/workspaces/Dueproof-blood-proto/dueproof_core/main.blood).
 
+The complete Android application is in
+[`dueproof_app/`](/workspaces/Dueproof-blood-proto/dueproof_app). It includes
+SQLite storage, local reminders, ML Kit bill OCR, WhatsApp sharing, local
+backup/restore, PDF sharing, and Google Play Billing integration.
+
 ## Run
 
 From the `dueproof_core` package directory:
