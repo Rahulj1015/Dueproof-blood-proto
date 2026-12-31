@@ -1,0 +1,220 @@
+namespace dueproof_core
+
+// DueProof keeps its in-memory store local: no network or cloud service is required.
+@derive(Copy, Eq, Show)
+pub enum DueStatus {
+    Due,
+    Paid,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReminderStage {
+    OneWeekBefore,
+    OneDayBefore,
+    OneHourBefore,
+    DayZero,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReminderStatus {
+    Pending,
+    Cancelled,
+}
+
+@derive(Eq, Show)
+pub struct Due {
+    pub id: u64,
+    pub party_name: str,
+    pub phone: str,
+    pub amount: u64,
+    pub paid_amount: u64,
+    pub due_date: str,
+    pub status: DueStatus,
+}
+
+@derive(Eq, Show)
+pub struct Reminder {
+    pub due_id: u64,
+    pub party_name: str,
+    pub phone: str,
+    pub stage: ReminderStage,
+    pub scheduled_at: str,
+    pub status: ReminderStatus,
+}
+
+pub struct Engine {
+    dues: Map<u64, Due>,
+    reminders: Vec<Reminder>,
+    next_id: u64,
+}
+
+pub fn Engine.new() -> Engine {
+    Engine {
+        dues: Map.new(),
+        reminders: [],
+        next_id: 1,
+    }
+}
+
+// add_due stores a customer/student due and returns its stable local id.
+pub fn Engine.add_due(mut engine: Engine, party_name: str, phone: str, amount: u64, paid_amount: u64, due_date: str) -> u64 {
+    let id = engine.next_id
+    engine.next_id += 1
+    let status = if paid_amount >= amount { DueStatus.Paid } else { DueStatus.Due }
+    engine.dues.insert(id, Due {
+        id,
+        party_name: party_name.clone(),
+        phone: phone.clone(),
+        amount,
+        paid_amount,
+        due_date: due_date.clone(),
+        status,
+    })
+    id
+}
+
+priv fn Engine.has_reminder(engine: Engine, due_id: u64, stage: ReminderStage) -> bool {
+    for reminder in engine.reminders {
+        if reminder.due_id == due_id && reminder.stage == stage {
+            return true
+        }
+    }
+    false
+}
+
+priv fn Engine.add_reminder(mut engine: Engine, due: Due, stage: ReminderStage, offset_seconds: i64) fails { std.Malformed, std.Overflow } {
+    if engine.has_reminder(due.id, stage) {
+        return
+    }
+    let due_time = std.time.parse_rfc3339(due.due_date)?
+    let scheduled = std.time.add(due_time, std.time.seconds(offset_seconds))?
+    engine.reminders.push(Reminder {
+        due_id: due.id,
+        party_name: due.party_name.clone(),
+        phone: due.phone.clone(),
+        stage,
+        scheduled_at: std.time.format_rfc3339(scheduled),
+        status: ReminderStatus.Pending,
+    })
+}
+
+// get_reminders returns currently pending items and builds four schedules for unpaid dues.
+pub fn Engine.get_reminders(mut engine: Engine) -> Vec<Reminder> fails { std.Malformed, std.Overflow } {
+    loop (id: u64 = 1) {
+        if id >= engine.next_id {
+            break
+        }
+        if engine.dues.lookup(id) is .Some(due) {
+            if due.status is .Due {
+                engine.add_reminder(due, ReminderStage.OneWeekBefore, -604800)?
+                engine.add_reminder(due, ReminderStage.OneDayBefore, -86400)?
+                engine.add_reminder(due, ReminderStage.OneHourBefore, -3600)?
+                engine.add_reminder(due, ReminderStage.DayZero, 0)?
+            }
+        } else {
+            continue(id + 1)
+        }
+        continue(id + 1)
+    }
+
+    let pending: Vec<Reminder> = []
+    for reminder in engine.reminders {
+        if reminder.status is .Pending {
+            pending.push(reminder.clone())
+        }
+    }
+    pending
+}
+
+// mark_paid settles a due and cancels every pending reminder for that due immediately.
+pub fn Engine.mark_paid(mut engine: Engine, id: u64) -> str {
+    if engine.dues.lookup(id) is .Some(due) {
+        due.paid_amount = due.amount
+        due.status = DueStatus.Paid
+        engine.dues.insert(id, due)
+    } else {
+        return "No due found for this id."
+    }
+
+    for reminder in mut engine.reminders {
+        if reminder.due_id == id && reminder.status is .Pending {
+            reminder.status = ReminderStatus.Cancelled
+        }
+    }
+    "Dhanyavaad! Payment received. / धन्यवाद! पेमेंट मिळाले. / Thank you for your payment."
+}
+
+pub fn Engine.sample(mut engine: Engine) {
+    let overdue = engine.add_due("Ganesh Provision Store", "+91 98765 43210", 2500, 0, "2026-12-20T10:00:00Z")
+    let today = engine.add_due("Sharma Coaching Centre", "+91 98220 11223", 1800, 500, "2026-12-31T10:00:00Z")
+    let paid = engine.add_due("Meera Tuition Classes", "+91 97654 32109", 1200, 1200, "2026-12-28T18:00:00Z")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let engine = Engine.new()
+    engine.sample()
+    let reminders = engine.get_reminders()?
+    let output = "DueProof reminder queue\n"
+    output.push("Pending reminders: ")
+    std.text.push_u64(mut output, reminders.len())
+    output.push("\n")
+    for reminder in reminders {
+        output.push("Due ")
+        std.text.push_u64(mut output, reminder.due_id)
+        output.push(": ")
+        output.push(reminder.party_name)
+        output.push(" at ")
+        output.push(reminder.scheduled_at)
+        output.push("\n")
+    }
+    std.sys.Stdio.write_out(output)?
+}
+
+test "add_due creates unpaid and paid records" {
+    let engine = Engine.new()
+    let unpaid = engine.add_due("Rao Kirana", "+91 90000 00001", 2500, 500, "2026-12-31T10:00:00Z")
+    let paid = engine.add_due("Patil Tailors", "+91 90000 00002", 1200, 1200, "2026-12-28T18:00:00Z")
+    let .Some(unpaid_due) = engine.dues.lookup(unpaid) else { assert false; return }
+    let .Some(paid_due) = engine.dues.lookup(paid) else { assert false; return }
+    assert unpaid_due.status is .Due
+    assert paid_due.status is .Paid
+}
+
+test "get_reminders builds four stages for unpaid due" {
+    let engine = Engine.new()
+    let due_id = engine.add_due("Desai Classes", "+91 90000 00003", 3000, 0, "2026-12-31T10:00:00Z")
+    let reminders = engine.get_reminders()? 
+    let count: u64 = 0
+    for reminder in reminders {
+        if reminder.due_id == due_id {
+            count += 1
+        }
+    }
+    assert count == 4
+}
+
+test "mark_paid cancels pending reminders and thanks payer" {
+    let engine = Engine.new()
+    let due_id = engine.add_due("Khan Book Depot", "+91 90000 00004", 4500, 0, "2026-12-31T10:00:00Z")
+    let reminders = engine.get_reminders()?
+    assert reminders.len() == 4
+    let message = engine.mark_paid(due_id)
+    assert message.contains("Thank you")
+    let pending = engine.get_reminders()?
+    assert pending.len() == 0
+    let .Some(due) = engine.dues.lookup(due_id) else { assert false; return }
+    assert due.status is .Paid
+}
+
+test "sample data includes overdue due-today and paid dues" {
+    let engine = Engine.new()
+    engine.sample()
+    let .Some(overdue) = engine.dues.lookup(1) else { assert false; return }
+    let .Some(due_today) = engine.dues.lookup(2) else { assert false; return }
+    let .Some(paid) = engine.dues.lookup(3) else { assert false; return }
+    assert overdue.status is .Due
+    assert overdue.due_date == "2026-12-20T10:00:00Z"
+    assert due_today.status is .Due
+    assert due_today.due_date == "2026-12-31T10:00:00Z"
+    assert paid.status is .Paid
+}
