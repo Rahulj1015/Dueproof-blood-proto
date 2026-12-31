@@ -167,6 +167,14 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, st
         output.push(reminder.scheduled_at)
         output.push("\n")
     }
+    output.push("\nmark_paid(1) demo: Ganesh Provision Store\n")
+    let thank_you = engine.mark_paid(1)
+    let remaining = engine.get_reminders()?
+    output.push("Pending reminders after payment: ")
+    std.text.push_u64(mut output, remaining.len())
+    output.push("\n")
+    output.push(thank_you)
+    output.push("\n")
     std.sys.Stdio.write_out(output)?
 }
 
